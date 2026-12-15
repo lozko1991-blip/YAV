@@ -1,4 +1,5 @@
 # -*- coding: utf-8 -*-
+import html as html_lib
 import json
 import os
 from datetime import datetime, timedelta
@@ -22,7 +23,7 @@ def load_state():
 def save_state(state):
     state["updated"] = datetime.now().isoformat()
     with open(STATE_PATH, "w", encoding="utf-8") as f:
-        json.dump(state, f, ensure_ascii=False, indent=2)
+        json.dump(state, f, ensure_ascii=False, separators=(",", ":"))
 
 
 def parse_feed():
@@ -107,6 +108,9 @@ def build_report(offers, categories, state):
     with_group = sum(1 for o in offers if o["group_id"])
     without_group = len(offers) - with_group
 
+    anomalies_total = state.get("anomalies_total", 0)
+    anomalies = state.get("anomalies", [])
+
     html = _render_html(
         now=now,
         total=len(offers),
@@ -129,6 +133,8 @@ def build_report(offers, categories, state):
         with_group=with_group,
         without_group=without_group,
         total_cats=len(cat_table),
+        anomalies_total=anomalies_total,
+        anomalies=anomalies,
     )
     return html
 
@@ -142,7 +148,29 @@ def _render_html(**d):
 
     vendor_rows = ""
     for vname, vcnt in d["top_vendors"]:
-        vendor_rows += f"<tr><td>{vname[:50]}</td><td>{vcnt}</td></tr>"
+        vendor_rows += f"<tr><td>{html_lib.escape(vname[:50])}</td><td>{vcnt}</td></tr>"
+
+    anomaly_section = ""
+    if d["anomalies"]:
+        anomaly_rows = ""
+        for a in d["anomalies"][:50]:
+            aid = html_lib.escape(str(a.get("id", "")))
+            aname = html_lib.escape(str(a.get("name", "")))
+            prev_p = a.get("prev_price", "")
+            new_p = a.get("new_price", "")
+            drop_pct = a.get("drop_pct", "")
+            anomaly_rows += (
+                f"<tr><td>{aid}</td><td>{aname}</td>"
+                f"<td>{prev_p} грн</td><td>{new_p} грн</td><td>-{drop_pct}%</td></tr>"
+            )
+        anomaly_section = f"""
+<div class="section">
+<h2>Price Anomalies Disabled ({d["anomalies_total"]:,})</h2>
+<table>
+<tr><th>ID</th><th>Name</th><th>Old price</th><th>New price</th><th>Drop %</th></tr>
+{anomaly_rows}
+</table>
+</div>"""
 
     return f"""<!DOCTYPE html>
 <html lang="uk">
@@ -194,7 +222,10 @@ footer {{ text-align: center; color: #999; font-size: 0.8em; margin-top: 30px; }
 <div class="card"><div class="value">{d["price_avg"]:,} грн</div><div class="label">Avg price</div></div>
 <div class="card"><div class="value">{d["with_group"]:,}</div><div class="label">With variants</div></div>
 <div class="card"><div class="value">{d["without_group"]:,}</div><div class="label">Without variants</div></div>
+<div class="card"><div class="value red">{d["anomalies_total"]:,}</div><div class="label">Price anomalies disabled</div></div>
 </div>
+
+{anomaly_section}
 
 <div class="section">
 <h2>Language Coverage</h2>

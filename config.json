@@ -1,6 +1,11 @@
 {
   "source_url": "https://crm.yavshoke.ua/media/export/all_drop_opt_price.xml",
+  "state_url": "https://lozko1991-blip.github.io/YAV/state.json",
   "output_file": "kasta_feed.xml",
+  "anomaly_protection": {
+    "enabled": true,
+    "max_price_drop_percent": 50
+  },
   "markup": {
     "tiers": [
       { "min": 0,    "max": 89.99, "available": false },

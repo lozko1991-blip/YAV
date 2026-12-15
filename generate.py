@@ -12,6 +12,7 @@ from color_normalizer import normalize_color, find_color_param, COLOR_PARAM_NAME
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 CONFIG_PATH = os.path.join(SCRIPT_DIR, "config.json")
+STATE_PATH = os.path.join(SCRIPT_DIR, "state.json")
 
 HTML_TAG_RE = re.compile(r"<[^>]+>")
 MULTI_SPACE_RE = re.compile(r"\s+")
@@ -20,6 +21,34 @@ MULTI_SPACE_RE = re.compile(r"\s+")
 def load_config():
     with open(CONFIG_PATH, "r", encoding="utf-8") as f:
         return json.load(f)
+
+
+def load_state_for_prices(state_url=None):
+    """Load state.json locally or from state_url, ensuring last_prices dict exists."""
+    state = {}
+    if os.path.exists(STATE_PATH):
+        try:
+            with open(STATE_PATH, "r", encoding="utf-8") as f:
+                state = json.load(f)
+        except Exception as e:
+            print(f"Warning: failed to read local state.json: {e}")
+    elif state_url:
+        try:
+            resp = requests.get(state_url, timeout=30)
+            if resp.ok:
+                state = resp.json()
+        except Exception as e:
+            print(f"Warning: failed to fetch state_url ({state_url}): {e}")
+    if not isinstance(state, dict):
+        state = {}
+    if not isinstance(state.get("last_prices"), dict):
+        state["last_prices"] = {}
+    return state
+
+
+def save_state_compact(state):
+    with open(STATE_PATH, "w", encoding="utf-8") as f:
+        json.dump(state, f, ensure_ascii=False, separators=(",", ":"))
 
 
 def clean_html(text):
@@ -86,13 +115,44 @@ def build_kasta_xml(config):
     promo_mul = markup_cfg["promo_price_multiplier"]
     stock_qty = markup_cfg.get("stock_quantity", 6)
 
+    state = load_state_for_prices(cfg.get("state_url"))
+    last_prices = state.get("last_prices", {})
+    anomaly_cfg = cfg.get("anomaly_protection", {})
+    anomaly_enabled = anomaly_cfg.get("enabled", True)
+    max_drop_pct = float(anomaly_cfg.get("max_price_drop_percent", 50))
+    min_ratio = 1.0 - (max_drop_pct / 100.0)
+
+    new_last_prices = dict(last_prices)
+    anomalies = []
+
     cnt = 0
     for offer in offers_in.findall("offer"):
         offer_id = offer.get("id")
         group_id = offer.get("group_id", "")
-        price_src = float(offer.findtext("price", "0"))
+        price_src = float(offer.findtext("price", "0") or "0")
+        src_available = offer.get("available", "true").strip().lower() != "false"
 
         final_price, available = calc_markup(price_src, tiers, min_markup)
+        available = available and src_available
+
+        prev_price = last_prices.get(offer_id)
+        if (
+            anomaly_enabled
+            and prev_price is not None
+            and prev_price > 0
+            and price_src > 0
+            and price_src < prev_price * min_ratio
+        ):
+            available = False
+            anomalies.append({
+                "id": offer_id,
+                "name": (offer.findtext("name_ua") or offer.findtext("name") or "")[:80],
+                "prev_price": prev_price,
+                "new_price": price_src,
+                "drop_pct": round((1 - price_src / prev_price) * 100, 1),
+            })
+        elif price_src > 0 and src_available:
+            new_last_prices[offer_id] = round(price_src, 2)
 
         offer_attrs = {"id": offer_id, "available": "true" if available else "false"}
         if group_id:
@@ -166,6 +226,21 @@ def build_kasta_xml(config):
         cnt += 1
         if cnt % 5000 == 0:
             print(f"[{datetime.now().strftime('%H:%M:%S')}] Processed {cnt} offers...")
+
+    state["last_prices"] = new_last_prices
+    state["anomalies"] = anomalies[:200]
+    state["anomalies_total"] = len(anomalies)
+    save_state_compact(state)
+
+    if anomalies:
+        print(f"Anomaly protection disabled {len(anomalies)} offer(s) (drop > {max_drop_pct}%):")
+        for item in anomalies[:10]:
+            print(
+                f"  - {item['id']} | {item['name']} | "
+                f"{item['prev_price']} -> {item['new_price']} (-{item['drop_pct']}%)"
+            )
+    else:
+        print("Anomaly protection: 0 price drop anomalies detected.")
 
     xml_decl = '<?xml version="1.0" encoding="UTF-8"?>\n'
     body = ET.tostring(yml, encoding="unicode")
